@@ -1,0 +1,325 @@
+% !TEX root = ../main.tex
+\documentclass[main.tex]{subfiles}
+
+\begin{document}
+
+% ==============================================================================
+% COMPONENT 1 & 2: QUERY EXECUTION CASE STUDY & INDEXING TRADE-OFFS
+% Note: When merging into main.tex, verify whether the parent section
+% "How Databases Work" uses \section (making these \subsection) or whether
+% each topic is promoted to a top-level \section.
+% ==============================================================================
+
+\section{Case Study: End-to-End Query Processing and Selection Optimization}
+\label{sec:query-case-study}
+
+The previous section introduced the query-processing pipeline, block-level I/O cost parameters ($t_S, t_T, h_i, b_r, b, n$), and selection algorithms ($A1$--$A7$). We now trace how a relational Database Management System (DBMS) executes a concrete non-key equality query:
+\begin{singlespace}
+\begin{lstlisting}[style=sqlstyle, numbers=none]
+SELECT * FROM Employee WHERE Age = 30;
+\end{lstlisting}
+\end{singlespace}
+Because \texttt{Age} is not a unique key, many rows may match. Whether an index helps depends on index availability, physical record ordering, and how many rows satisfy the filter~\cite[Sec.~15.3]{silberschatz2019database}.
+
+\subsection{Problem Setup and Quantitative Baseline}
+\label{subsec:problem-setup}
+
+Consistent with earlier storage figures, suppose \texttt{Employee} holds $n_r = 10{,}000{,}000$ rows averaging $100\text{ bytes}$ each. On a $4\text{ KB}$ ($4{,}096\text{-byte}$) page, after page headers and slotted-page metadata (tracking record offsets inside the page), each block stores roughly $40$ rows. The unsorted table file (the \emph{heap}) therefore spans:
+\begin{equation}
+b_r = \frac{10{,}000{,}000}{40} = 250{,}000\text{ blocks} \quad (\approx 1\text{ GB of heap data}).
+\end{equation}
+Assuming a balanced $B^+$-tree index of height $h_i = 4$ on \texttt{Age}, we model I/O on a magnetic hard disk (HDD) with random block access latency $t_S = 8\text{ ms}$ (seek plus rotational delay) and sequential transfer time $t_T = 0.02\text{ ms}$ per $4\text{ KB}$ block ($\approx 200\text{ MB/s}$).
+
+\subsection{Three-Stage Query Processing Lifecycle}
+\label{subsec:three-stage-lifecycle}
+
+A relational engine processes this query in three stages~\cite[Sec.~15.1]{silberschatz2019database}:
+\begin{enumerate}
+    \item \textbf{Parsing and Translation:} The parser checks SQL syntax and verifies against the system catalog that \texttt{Employee}, \texttt{Age}, and the integer literal \texttt{30} are valid and type-compatible. It then translates the \texttt{WHERE} clause into relational algebra: $\sigma_{\text{Age}=30}(\text{Employee})$, specifying \emph{what} rows to return without choosing a physical access path.
+    \item \textbf{Cost-Based Optimization:} The optimizer identifies an equality filter on a non-key column. Unlike primary-key lookup ($A2$), which stops at the first match, the engine must fetch all matching rows~\cite[Sec.~15.3]{silberschatz2019database}. It estimates \emph{cardinality} (matching row count $n$) from catalog statistics ($n_r$, $b_r$, and distinct values $V(\text{Age}, \text{Employee})$)~\cite[Sec.~16.3]{silberschatz2019database} using $n \approx n_r / V(\text{Age}, \text{Employee})$ or equi-depth/equi-width \emph{histograms} for skewed age distributions, then selects the lowest-cost plan.
+    \item \textbf{Physical Evaluation:} The execution engine runs the chosen operators, either scanning heap pages sequentially or traversing the $B^+$-tree to fetch qualifying blocks into the buffer pool and return rows to the client.
+\end{enumerate}
+
+\subsection{Comparative Analysis of Selection Algorithms}
+\label{subsec:selection-algorithms}
+
+Four physical strategies apply to $\sigma_{\text{Age}=30}(\text{Employee})$~\cite[Sec.~15.3]{silberschatz2019database}, \cite[Sec.~14.1.1]{postgresql_explain}. We compare them under a \emph{high-selectivity} case ($n = 100$ rows, $0.001\%$) and a \emph{low-selectivity} case ($n = 100{,}000$ rows, $1\%$).
+
+\paragraph{1. Algorithm A1 (Linear Scan).}
+Without a usable index (or when index lookup is too costly), the engine reads all $b_r$ blocks sequentially with one initial seek:
+\begin{equation}
+\text{Cost}_{A1} = t_S + b_r \cdot t_T = 8 + 250{,}000 \times 0.02 = 5{,}008\text{ ms} \approx 5.01\text{ s}.
+\end{equation}
+$\text{Cost}_{A1}$ is independent of $n$: reading the entire $1\text{ GB}$ file takes about $5\text{ seconds}$ regardless of how many rows match.
+
+\paragraph{2. Algorithm A3 (Clustering $B^+$-Tree Index).}
+If \texttt{Employee} is physically sorted on \texttt{Age}, matching tuples occupy $b = \lceil n / 40 \rceil$ contiguous blocks. Using the cost model in Silberschatz et al.~\cite[Secs.~15.2--15.3]{silberschatz2019database}:
+\begin{equation}
+\text{Cost}_{A3} = h_i \cdot (t_T + t_S) + t_S + b \cdot t_T.
+\end{equation}
+For $n = 100$ ($b = 3$), $\text{Cost}_{A3} = 40.14\text{ ms}$. Even at $n = 100{,}000$ ($b = 2{,}500$), $\text{Cost}_{A3} = 90.08\text{ ms}$ ($\approx 0.09\text{ s}$), and caching upper tree levels in RAM trims this further. Clustering indexes beat linear scans across virtually all selectivities.
+
+\paragraph{3. Algorithm A4 (Secondary $B^+$-Tree Index).}
+Since a table has at most one physical clustering key (usually \texttt{EmployeeID}), an index on \texttt{Age} is typically unclustered, scattering matches across the heap. In the worst case, each row requires a random disk seek~\cite[Sec.~15.3]{silberschatz2019database}:
+\begin{equation}
+\text{Cost}_{A4} = (h_i + n) \cdot (t_T + t_S).
+\end{equation}
+At $n = 100$, $\text{Cost}_{A4} = 104 \times 8.02 = 834.08\text{ ms}$ ($\approx 0.83\text{ s}$), six times faster than $A1$. At $n = 100{,}000$, however, $\text{Cost}_{A4} = 100{,}004 \times 8.02 = 802{,}032\text{ ms} \approx 802.0\text{ s}$ (over $13\text{ minutes}$), about $160\times$ slower than a full scan for just $1\%$ of rows, because random seeks ($8\text{ ms}$) are $400\times$ slower than sequential transfers ($0.02\text{ ms}$). Equating $(4 + n)\times 8.02 = 5{,}008$ gives a break-even threshold of only $n \approx 620$ rows ($0.006\%$ of the table), shown in Figure~\ref{fig:cost-crossover}.
+
+\begin{figure}[htbp]
+\centering
+\begin{singlespace}
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.80\textwidth,
+    height=4.2cm,
+    xmode=log,
+    ymode=log,
+    xlabel={Number of matching rows ($n$)},
+    ylabel={HDD I/O latency (ms)},
+    xmin=10, xmax=100000,
+    ymin=20, ymax=1500000,
+    grid=both,
+    major grid style={gray!30},
+    minor grid style={gray!12},
+    legend pos=north west,
+    legend style={font=\scriptsize, fill=white, fill opacity=0.9},
+    label style={font=\footnotesize},
+    tick label style={font=\scriptsize}
+]
+    \addplot[domain=10:100000, samples=2, thick, black, dashed] {5008};
+    \addlegendentry{A1: Linear Scan ($5{,}008\text{ ms}$)}
+    \addplot[domain=10:100000, samples=40, thick, blue!70!black] {40.08 + (x/40)*0.02};
+    \addlegendentry{A3: Clustering $B^+$-Tree}
+    \addplot[domain=10:100000, samples=40, thick, red!70!black] {(4 + x)*8.02};
+    \addlegendentry{A4: Secondary $B^+$-Tree}
+    \addplot[only marks, mark=*, mark size=2pt, black] coordinates {(620, 5008)};
+    \node[anchor=north west, font=\scriptsize, fill=white, inner sep=1.5pt]
+        at (axis cs:780, 3200) {Crossover: $n \approx 620$ ($0.006\%$)};
+\end{axis}
+\end{tikzpicture}
+\caption{Log-scale HDD I/O latency for $A1$, $A3$, and $A4$ vs.\ matching rows $n$, from~\cite[Sec.~15.3]{silberschatz2019database} ($b_r = 250{,}000$, $h_i = 4$, $t_S = 8\text{ ms}$, $t_T = 0.02\text{ ms}$).}
+\label{fig:cost-crossover}
+\end{singlespace}
+\end{figure}
+
+\paragraph{4. PostgreSQL Bitmap Index Scan (Hybrid Strategy).}
+To bridge $A4$ and $A1$, PostgreSQL pairs a \emph{Bitmap Index Scan} with a \emph{Bitmap Heap Scan}~\cite[Sec.~14.1.1]{postgresql_explain}. Unlike static on-disk bitmap indexes in data warehouses~\cite[Sec.~14.9]{silberschatz2019database}, PostgreSQL constructs this page bitmap dynamically in RAM from a regular $B^+$-tree. As shown in Figure~\ref{fig:bitmap-scan}, Phase~1 records matching Tuple Identifiers (TIDs) into a page bitmap without reading the heap; Phase~2 sweeps marked pages in ascending physical order and re-checks the filter, reading each block at most once.
+
+\begin{figure}[htbp]
+\centering
+\begin{singlespace}
+\resizebox{0.92\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.7cm and 1.0cm,
+    box/.style={draw=black!75, rounded corners=2pt, fill=gray!6, minimum height=0.8cm, align=center, font=\footnotesize\sffamily, inner sep=4pt},
+    hi/.style={draw=blue!60!black, rounded corners=2pt, fill=blue!6, minimum height=0.8cm, align=center, font=\footnotesize\sffamily, inner sep=4pt},
+    warn/.style={draw=red!60!black, rounded corners=2pt, fill=red!5, minimum height=0.8cm, align=center, font=\footnotesize\sffamily, inner sep=4pt},
+    arr/.style={-{Stealth[length=2mm]}, thick, draw=black!70}
+]
+    \node[box] (btree) {\textbf{Secondary $B^+$-Tree}\\(Index on \texttt{Age=30})};
+    \node[box, right=1.0cm of btree] (tids) {\textbf{Unsorted TIDs}\\(Blk 84, Blk 12, Blk 84, Blk 5)};
+    \node[warn, above right=0.45cm and 1.0cm of tids] (a4) {\textbf{Standard A4 Scan}\\Random I/O: $84 \to 12 \to 84 \to 5$\\(Visits Blk 84 twice)};
+    \node[hi, below right=0.45cm and 1.0cm of tids] (bmap) {\textbf{1. Bitmap Index Scan}\\Set page bits in RAM\\Bitmap: $\{5, 12, 84\}$};
+    \node[hi, right=0.9cm of bmap] (heap) {\textbf{2. Bitmap Heap Scan}\\Sorted I/O: $5 \to 12 \to 84$\\(Single pass per block)};
+    \draw[arr] (btree) -- (tids);
+    \draw[arr] (tids.east) -- ++(0.4,0) |- (a4.west);
+    \draw[arr] (tids.east) -- ++(0.4,0) |- (bmap.west);
+    \draw[arr] (bmap) -- (heap);
+\end{tikzpicture}%
+}
+\caption{Unsorted secondary-index access ($A4$)~\cite[Sec.~15.3]{silberschatz2019database} vs.\ PostgreSQL's Bitmap Index/Heap Scan~\cite[Sec.~14.1.1]{postgresql_explain}.}
+\label{fig:bitmap-scan}
+\end{singlespace}
+\end{figure}
+
+\begin{singlespace}
+\begin{lstlisting}[style=plainout, breaklines=false, caption={Illustrative PostgreSQL \texttt{EXPLAIN} plan for a dynamic Bitmap Scan at moderate selectivity (syntax from~{\cite[Sec.~14.1.1]{postgresql_explain}}).}, label={lst:explain-bitmap}]
+Bitmap Heap Scan on employee  (cost=128.45..9420.10 rows=4500 width=100)
+  Recheck Cond: (age = 30)
+  ->  Bitmap Index Scan on idx_employee_age  (cost=0.00..127.32 rows=4500 width=0)
+        Index Cond: (age = 30)
+\end{lstlisting}
+\end{singlespace}
+
+Bitmap scans shine at moderate selectivity (e.g., $n = 4{,}500$ in Listing~\ref{lst:explain-bitmap}) or when combining indexes via bitwise \texttt{AND}/\texttt{OR}~\cite[Sec.~14.1.1]{postgresql_explain}. However, for $n = 100{,}000$ randomly scattered rows across $250{,}000$ blocks, the expected distinct blocks hit is:
+\begin{equation}
+b_{\text{distinct}} \approx b_r \left(1 - e^{-n/b_r}\right) = 250{,}000\left(1 - e^{-0.4}\right) \approx 82{,}420\text{ blocks}.
+\end{equation}
+Reading nearly a third of the file via non-contiguous HDD jumps still loses to sequential scanning, so the optimizer falls back to $A1$ past its cost threshold (Table~\ref{tab:case-study-cost}).
+
+\begin{table}[htbp]
+    \centering
+    \begin{singlespace}
+    \footnotesize
+    \caption{Estimated HDD I/O latency for $\sigma_{\text{Age}=30}(\text{Employee})$ ($b_r = 250{,}000$, $h_i = 4$, $t_S = 8\text{ ms}$, $t_T = 0.02\text{ ms}$), computed from~\cite[Sec.~15.3]{silberschatz2019database} and~\cite[Sec.~14.1.1]{postgresql_explain}.}
+    \label{tab:case-study-cost}
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.15\textwidth} >{\raggedright\arraybackslash}p{0.19\textwidth} Y >{\raggedleft\arraybackslash}p{0.09\textwidth} >{\raggedleft\arraybackslash}p{0.14\textwidth}@{}}
+        \toprule
+        \textbf{Algorithm} & \textbf{Index Type} & \textbf{Execution \& I/O Behavior} & \textbf{$n = 100$} & \textbf{$n = 100{,}000$} \\
+        \midrule
+        A1 (Linear Scan) & None & Reads all $b_r$ blocks sequentially. & $5.01\text{ s}$ & $5.01\text{ s}$ \\
+        A3 (Clustering) & Clustering $B^+$-tree & Tree lookup + sequential scan of $b$ blocks. & $0.04\text{ s}$ & $0.09\text{ s}$ \\
+        A4 (Secondary) & Secondary $B^+$-tree & Tree lookup + random seek per tuple. & $0.83\text{ s}$ & $802.0\text{ s}$ \\
+        Bitmap Scan & Secondary $B^+$-tree + Bitmap & In-memory page bitmap; sorted heap sweep (best at moderate $n$). & $\le 0.83\text{ s}$ & Fallback to A1 \\
+        \bottomrule
+    \end{tabularx}
+    \end{singlespace}
+\end{table}
+
+In summary, an index helps only when matched to data layout and selectivity: $A3$ stays fast even at $1\%$, whereas $A4$ falls behind $A1$ past $620$ rows, making bitmap scans and sequential fallback essential. Because indexes also carry ongoing costs during updates, we next examine the read-versus-write trade-off.
+
+% ==============================================================================
+\section{Indexing Trade-Offs: Read Acceleration vs.\ Write Overhead}
+\label{sec:read-write-tradeoff}
+
+While indexes cut read latency dramatically, every added index increases maintenance cost on the write path~\cite[Sec.~14.3]{silberschatz2019database}, \cite[Ch.~3]{kleppmann2017designing}.
+
+\subsection{Read-Side Benefits and Write-Side Penalties}
+On read-heavy workloads, a balanced $B^+$-tree reduces search cost from $O(b_r)$ linear scans to $O(\log_B n_r)$ tree traversals, where $B$ is the branching factor and $n_r$ is the tuple count~\cite[Sec.~14.3]{silberschatz2019database}. Point lookups and narrow ranges descend only a few levels, and a \emph{covering index} (containing all requested \texttt{SELECT} columns) enables an \emph{index-only scan} that avoids the heap completely.
+
+Conversely, every index slows \texttt{INSERT}, \texttt{UPDATE}, and \texttt{DELETE} operations~\cite[Sec.~14.3]{silberschatz2019database}, \cite[Ch.~3]{kleppmann2017designing}. First, \emph{write amplification} multiplies disk work: on a table with five secondary indexes, one logical \texttt{INSERT} requires six logical updates, extra Write-Ahead Log (WAL) entries for crash recovery, and more dirty buffer-pool pages. Second, $B^+$-trees incur \emph{structural rebalancing}: full leaves trigger upward node splits on insert, deletions may cause sibling redistribution or merges, and indexed-column updates often execute as a logical delete plus insert~\cite[Sec.~14.3]{silberschatz2019database}. Third, indexes consume disk space and compete with heap pages for RAM.
+
+For write-intensive workloads, modern engines often replace in-place $B^+$-trees with Log-Structured Merge-trees (LSM-trees)~\cite[Sec.~14.8]{silberschatz2019database}, \cite[Ch.~3]{kleppmann2017designing}, which buffer writes sequentially in memory and flush sorted files called Sorted String Tables (SSTables) merged asynchronously in the background, similar to the append-only log compaction noted earlier for hash indexes.
+
+\subsection{Workload-Driven Index Selection}
+Engineers therefore index selectively around real query patterns rather than indexing every column (Table~\ref{tab:index-workload}).
+
+\begin{table}[htbp]
+    \centering
+    \begin{singlespace}
+    \footnotesize
+    \caption{Indexing strategies by workload profile, synthesized from~\cite[Secs.~14.3, 14.8]{silberschatz2019database} and~\cite[Ch.~3]{kleppmann2017designing}.}
+    \label{tab:index-workload}
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.24\textwidth} Y Y@{}}
+        \toprule
+        \textbf{Workload Profile} & \textbf{Primary Bottleneck} & \textbf{Recommended Indexing Strategy} \\
+        \midrule
+        Analytical (OLAP: Online Analytical Processing) & Large scans, multi-attribute filters, and aggregations. & Use multiple secondary, composite, or bitmap indexes; accept slower batch loads. \\
+        Write-Heavy Ingestion (IoT, Logs) & High-velocity \texttt{INSERT} throughput and lock contention. & Minimize secondary indexes; rely on primary-key or append-only LSM-tree structures. \\
+        Transactional (OLTP: Online Transactional Processing) & Concurrent point lookups and frequent targeted updates. & Index strictly on primary keys, foreign keys, and high-selectivity \texttt{WHERE} predicates. \\
+        \bottomrule
+    \end{tabularx}
+    \end{singlespace}
+\end{table}
+
+Overall, effective indexing matches structure to workload: analytical systems tolerate write overhead for rich indexes, whereas ingestion pipelines minimize indexes or adopt LSM-trees. Because append-only LSM-trees also form the storage backbone of many modern NoSQL engines~\cite[Ch.~3]{kleppmann2017designing}, this trade-off leads directly into our comparison of Relational (SQL) and Document NoSQL architectures.
+
+% ==============================================================================
+\section{Relational vs.\ NoSQL Storage Mechanics and Architecture}
+\label{sec:sql-vs-nosql}
+
+Relational databases excel at structured, normalized tables, yet web-scale applications often handle semi-structured data and high horizontal throughput that strain single-node SQL servers~\cite[Ch.~21]{silberschatz2019database}, \cite[Ch.~2]{kleppmann2017designing}. Comparing SQL and Document NoSQL engines shows how internal storage mechanics drive architectural choices.
+
+\subsection{Internal Storage and Query Execution Mechanics}
+\label{subsec:internal-mechanics}
+
+Relational databases normalize entities across tables so each fact is stored once, encoding links via \emph{foreign keys} resolved by joins at query time~\cite[Sec.~8.1]{silberschatz2019database}. Document NoSQL stores serialize each entity as one self-contained JSON, XML, or binary BSON document with child records embedded inside; cross-entity links rely on document references resolved by follow-up queries~\cite[Sec.~8.1]{silberschatz2019database}, \cite[Ch.~2]{kleppmann2017designing}. Figure~\ref{lst:sql-vs-json} contrasts normalized SQL Data Definition Language (DDL) with an equivalent JSON document.
+
+\begin{figure}[htbp]
+\begin{singlespace}
+\noindent
+\begin{minipage}[t]{0.49\textwidth}
+\begin{lstlisting}[style=sqlstyle, numbers=none]
+-- Normalized Relational DDL
+CREATE TABLE Employee (
+  EmpID INT PRIMARY KEY,
+  Name VARCHAR(100),
+  Age INT
+);
+CREATE TABLE Assignment (
+  EmpID INT REFERENCES Employee(EmpID),
+  ProjectCode VARCHAR(20),
+  Role VARCHAR(40)
+);
+\end{lstlisting}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}
+\begin{lstlisting}[language=json, numbers=none]
+{
+  "empId": 1042,
+  "name": "Nguyen Van A",
+  "age": 30,
+  "assignments": [
+    { "projectCode": "CIS-2026",
+      "role": "Database Architect" },
+    { "projectCode": "ETL-09",
+      "role": "Lead Engineer" }
+  ]
+}
+\end{lstlisting}
+\end{minipage}
+\caption{Normalized Relational DDL (left) vs.\ an equivalent embedded JSON document (right)~\cite[Sec.~8.1]{silberschatz2019database}, \cite[Ch.~2]{kleppmann2017designing}.}
+\label{lst:sql-vs-json}
+\end{singlespace}
+\end{figure}
+
+Embedding gives strong \emph{storage locality}: fetching a full employee record takes one disk read without joins~\cite[Ch.~2]{kleppmann2017designing}. The drawback is \emph{over-fetching} and rewrite cost, since the engine usually loads the whole document even for one field and may rewrite it if nested arrays grow~\cite[Ch.~2]{kleppmann2017designing}. At execution time, SQL uses a declarative cost-based optimizer, whereas document stores have traditionally relied on programmatic APIs, \emph{aggregation pipelines}, or MapReduce~\cite[Ch.~22]{silberschatz2019database}, with weaker join support (e.g., higher-overhead \texttt{\$lookup} in MongoDB, native joins in RethinkDB, and pre-declared materialized views in CouchDB)~\cite[Ch.~2]{kleppmann2017designing}. Table~\ref{tab:sql-nosql-mechanics} summarizes these contrasts.
+
+\begin{table}[htbp]
+    \centering
+    \begin{singlespace}
+    \footnotesize
+    \caption{Internal storage and query-execution mechanics: Relational (SQL) vs.\ Document (NoSQL)~\cite[Ch.~2]{kleppmann2017designing}, \cite[Sec.~8.1, Ch.~22]{silberschatz2019database}.}
+    \label{tab:sql-nosql-mechanics}
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.18\textwidth} Y Y@{}}
+        \toprule
+        \textbf{Criteria} & \textbf{Relational (SQL)} & \textbf{Document (NoSQL)} \\
+        \midrule
+        \textbf{Storage} & Normalized tables of rows; each fact stored once to prevent anomalies. & Continuous serialized document (JSON, XML, BSON); nested records embedded inside parent. \\
+        \textbf{Data Links} & Foreign keys resolved dynamically via joins at query time. & Embedding or document references resolved via follow-up queries or lookups. \\
+        \textbf{Reading Data} & Full entity profile requires multiple queries or multi-way joins. & Single query due to locality, though full document is often loaded for partial reads. \\
+        \textbf{Query Execution} & Declarative SQL with cost-based optimizer choosing join order and indexes. & Aggregation pipelines or MapReduce; weaker join support (e.g., MongoDB, CouchDB views). \\
+        \bottomrule
+    \end{tabularx}
+    \end{singlespace}
+\end{table}
+
+\subsection{Architectural Selection: Relational vs.\ Non-Relational Systems}
+\label{subsec:architecture-selection}
+
+Selecting between a Relational DBMS (e.g., MySQL, PostgreSQL) and a Document NoSQL store (e.g., MongoDB) balances transactional strictness against flexible horizontal scale~\cite[Ch.~21]{silberschatz2019database}, \cite[Ch.~2]{kleppmann2017designing}. Relational engines enforce \emph{schema-on-write} and full \textbf{ACID} transactions (Atomicity, Consistency, Isolation, Durability), ensuring multi-statement operations commit cleanly or roll back while supporting ad-hoc multi-table joins~\cite[Sec.~17.1]{silberschatz2019database}. They remain standard for banking ledgers, e-commerce checkouts, and Enterprise Resource Planning (ERP) systems.
+
+Document NoSQL engines instead use \emph{schema-on-read} (schema-less) storage, letting applications evolve JSON/BSON fields without locking tables for \texttt{ALTER TABLE} migrations~\cite[Sec.~8.1]{silberschatz2019database}, \cite[Ch.~2]{kleppmann2017designing}. Because self-contained documents avoid distributed joins, they can be partitioned (\emph{sharded}) across commodity clusters for high throughput~\cite[Ch.~21]{silberschatz2019database}, making them well suited to content management systems (CMS), streaming metadata, IoT telemetry, and rapidly evolving web apps (Table~\ref{tab:arch-decision}).
+
+\begin{table}[htbp]
+    \centering
+    \begin{singlespace}
+    \footnotesize
+    \caption{Architectural decision matrix for Relational (SQL) vs.\ Document (NoSQL), based on~\cite[Secs.~8.1, 17.1, Ch.~21]{silberschatz2019database} and~\cite[Ch.~2]{kleppmann2017designing}.}
+    \label{tab:arch-decision}
+    \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.20\textwidth} Y Y@{}}
+        \toprule
+        \textbf{Decision Factor} & \textbf{Relational (e.g., MySQL)} & \textbf{Document NoSQL (e.g., MongoDB)} \\
+        \midrule
+        Schema Model & Strict, predefined schema-on-write. & Flexible JSON/BSON schema-on-read. \\
+        Consistency & Strong multi-record ACID guarantees. & Tunable consistency; optimized for single-document atomicity. \\
+        Scaling Strategy & Primarily vertical; complex horizontal sharding. & Native horizontal sharding across commodity clusters. \\
+        Relationships & High (many-to-many joins, ad-hoc analytics). & Low to moderate (hierarchical or document-centric). \\
+        Primary Domains & Banking, e-commerce transactions, ERP systems. & Real-time web apps, CMS, IoT telemetry, big data. \\
+        \bottomrule
+    \end{tabularx}
+    \end{singlespace}
+\end{table}
+
+In short, SQL and Document NoSQL systems optimize for different access patterns: normalized tables protect integrity across complex relationships, while embedded documents favor single-read locality, schema agility, and horizontal sharding. These trade-offs tie together the full report, summarized below.
+
+% ==============================================================================
+% CONCLUSION (Wrapping up the entire Group 4 report)
+% ==============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This report traced how databases store, organize, and retrieve information from logical models down to disk blocks and system architecture, covering relational foundations (tables, keys, schemas, ACID transactions), block-based tiered storage, hash indexes, and balanced $B^+$-trees.
+
+Our $\sigma_{\text{Age}=30}(\text{Employee})$ case study showed why declarative SQL relies on a statistics-driven optimizer: clustering indexes ($A3$) stay fast even at $1\%$ selectivity, whereas unclustered secondary lookups ($A4$) fall behind sequential scans ($A1$) past roughly $620$ matching rows, leaving bitmap scans and sequential fallback to cover the middle ground. Extending this to writes highlighted the trade-off between read acceleration and synchronous index maintenance, underscoring workload-driven indexing. Finally, comparing Relational SQL and Document NoSQL confirms that no single architecture fits every workload; engineers must weigh transactional integrity and complex joins against schema agility and horizontal scale.
+
+\ifSubfilesClassLoaded{%
+  \begin{singlespace}%
+  \small%
+  \bibliographystyle{plain}%
+  \bibliography{references}%
+  \end{singlespace}%
+}{}
+
+\end{document}

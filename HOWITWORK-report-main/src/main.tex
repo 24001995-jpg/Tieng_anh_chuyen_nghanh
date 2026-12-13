@@ -1,0 +1,168 @@
+% !TEX program = pdflatex
+\documentclass[12pt,a4paper]{article}
+
+% --- Encoding & Fonts (Times New Roman, 13pt) ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage[fontsize=13pt]{scrextend}
+
+% --- Page Layout (A4, justified text, 1.3 line spacing) ---
+\usepackage[a4paper, top=1.9cm, bottom=1.9cm, left=2.2cm, right=2.0cm]{geometry}
+\usepackage{setspace}
+\setstretch{1.3}
+\setlength{\parskip}{0.15em}
+\setlength{\intextsep}{7pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{2pt}
+
+% --- Math & Symbols ---
+\usepackage{amsmath}
+\usepackage{amssymb}
+\AtBeginDocument{%
+  \setlength{\abovedisplayskip}{5pt plus 2pt minus 2pt}%
+  \setlength{\belowdisplayskip}{5pt plus 2pt minus 2pt}%
+  \setlength{\abovedisplayshortskip}{3pt plus 1pt minus 1pt}%
+  \setlength{\belowdisplayshortskip}{3pt plus 1pt minus 1pt}%
+}
+
+% --- Tables & Formatting ---
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{enumitem}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% --- Code Listings (SQL, EXPLAIN, and JSON) ---
+\usepackage{xcolor}
+\usepackage{listings}
+
+\definecolor{codebg}{rgb}{0.97,0.97,0.98}
+\definecolor{codeframe}{rgb}{0.82,0.82,0.85}
+\definecolor{codekw}{rgb}{0.07,0.28,0.62}
+\definecolor{codestr}{rgb}{0.58,0.12,0.12}
+\definecolor{codecmt}{rgb}{0.35,0.45,0.35}
+
+\lstdefinelanguage{json}{
+    basicstyle=\ttfamily\scriptsize,
+    columns=fullflexible,
+    keepspaces=true,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    stepnumber=1,
+    numbersep=5pt,
+    showstringspaces=false,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    backgroundcolor=\color{codebg},
+    stringstyle=\color{codestr},
+    morestring=[b]",
+    morecomment=[l]{//},
+    commentstyle=\color{codecmt},
+    keywordstyle=\color{codekw}\bfseries,
+    keywords={true,false,null},
+    aboveskip=4pt,
+    belowskip=4pt,
+    literate=
+     *{0}{{{\color{blue!60!black}0}}}{1}
+      {1}{{{\color{blue!60!black}1}}}{1}
+      {2}{{{\color{blue!60!black}2}}}{1}
+      {3}{{{\color{blue!60!black}3}}}{1}
+      {4}{{{\color{blue!60!black}4}}}{1}
+      {5}{{{\color{blue!60!black}5}}}{1}
+      {6}{{{\color{blue!60!black}6}}}{1}
+      {7}{{{\color{blue!60!black}7}}}{1}
+      {8}{{{\color{blue!60!black}8}}}{1}
+      {9}{{{\color{blue!60!black}9}}}{1}
+}
+
+\lstdefinestyle{sqlstyle}{
+    language=SQL,
+    basicstyle=\ttfamily\scriptsize,
+    columns=fullflexible,
+    keepspaces=true,
+    keywordstyle=\color{codekw}\bfseries,
+    stringstyle=\color{codestr},
+    commentstyle=\color{codecmt}\itshape,
+    numbers=left,
+    numberstyle=\tiny\color{gray},
+    stepnumber=1,
+    numbersep=5pt,
+    showstringspaces=false,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    backgroundcolor=\color{codebg},
+    aboveskip=4pt,
+    belowskip=4pt
+}
+
+\lstdefinestyle{plainout}{
+    basicstyle=\ttfamily\scriptsize,
+    columns=fullflexible,
+    keepspaces=true,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    backgroundcolor=\color{codebg},
+    xleftmargin=0pt,
+    framexleftmargin=4pt,
+    aboveskip=4pt,
+    belowskip=4pt
+}
+
+% --- Diagrams & Plots ---
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, fit, calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+
+% --- Citations & Hyperlinks ---
+\usepackage{cite}
+\usepackage[
+    colorlinks=true,
+    linkcolor=blue!55!black,
+    citecolor=blue!55!black,
+    urlcolor=blue!55!black
+]{hyperref}
+
+% --- Modular Subfiles Integration ---
+\usepackage{subfiles}
+
+\begin{document}
+
+% ==============================================================================
+% GROUP REPORT METADATA (Uncomment when compiling full group report)
+% ==============================================================================
+% \title{\textbf{How Databases Store and Retrieve Information}}
+% \author{Group 4 -- English for CIS \\
+%         Ha Van Duy \and Phan Viet Dung \and Do Tien Hai}
+% \date{\today}
+% \maketitle
+% \tableofcontents
+% \newpage
+
+% ==============================================================================
+% PREVIOUS TEAMMATES' COMPONENTS (Uncomment when merging)
+% ==============================================================================
+% \subfile{sections/part1_key_concepts}
+% \subfile{sections/part2_how_it_works_part1}
+
+% ==============================================================================
+% YOUR COMPONENT (Slides 32--40)
+% ==============================================================================
+\subfile{sections/part3_query_exec_and_arch}
+
+% ==============================================================================
+% SHARED BIBLIOGRAPHY
+% ==============================================================================
+\begin{singlespace}
+\small
+\bibliographystyle{plain}
+\bibliography{references}
+\end{singlespace}
+
+\end{document}
